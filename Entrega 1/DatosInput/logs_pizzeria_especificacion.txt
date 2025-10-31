@@ -1,0 +1,173 @@
+PIZZERÍA — ESPECIFICACIÓN DE LOGS (Proyecto ICS2133)
+====================================================
+
+0) CONVENCIONES Y ALCANCE
+-------------------------
+- Formato de hora: HH:MM:SS (hora del día).
+- Días de la semana en MAYÚSCULAS: LUNES...DOMINGO.
+- Tipos de datos: int, float, string, datetime (cuando corresponda).
+- Unidades: siempre explícitas (p. ej., mililitros, unidades).
+- Grano del dato: indicado en cada sección como "Una fila = ...".
+- Integridad de tiempo: todos los timestamps dentro de una fila deben ser cronológicos.
+- Codificación: UTF-8 (este archivo).
+
+
+====================================================
+1) LLAMADAS RECIBIDAS
+====================================================
+Propósito
+- Medir la demanda entrante (potenciales órdenes), identificar horas punta y diferencias semana vs. fin de semana.
+
+Grano del registro
+- Una fila = una llamada entrante (no necesariamente convertida en orden).
+- No incluye duración de atención; puede inferirse con PREPARACION_DE_PIZZAS (toma/registro de orden).
+
+Esquema (nombre | tipo | unidad | descripción)
+- ID_LLAMADA | int    | —           | Identificador único de la llamada.
+- DIA        | string | —           | Día de la semana (LUNES...DOMINGO).
+- TIEMPO     | time   | hora del día| Momento del primer timbrazo (evento de llegada).
+
+Reglas de calidad
+- ID_LLAMADA único por tabla.
+- TIEMPO válido en [00:00:00, 23:59:59].
+- DIA en conjunto permitido {LUNES...DOMINGO}.
+
+Métricas derivables
+- Llamadas por bloque horario y por tipo de día (semana vs. fin de semana).
+- Tiempos inter-arribo (para ajustar procesos de llegada por hora).
+
+Ejemplos de análisis
+- Conteo de llamadas por hora y día de semana.
+- Ajuste de distribución de inter-arribos por franja (p. ej., 18:00-22:00).
+
+
+====================================================
+2) PREPARACION DE PIZZAS
+====================================================
+Propósito
+- Estimar tiempos operativos por etapa (toma, ingredientes, cocción, embalaje) y consumos por ingrediente.
+
+Grano del registro
+- Una fila = una pizza (perteneciente a una orden). Incluye timestamps de inicio/fin y cantidades por ingrediente.
+
+Esquema (nombre | tipo | unidad | descripción)
+Identificación y contexto
+- ID_ORDEN         | int    | —        | Identificador de la orden (agrupa 1+ pizzas).
+- TIPO_CLIENTE     | string | —        | Segmento (COMUN o PREMIUM).
+- CANTIDAD_PIZZAS  | int    | unidades | Número de pizzas en la orden.
+- NUM_PIZZA_ORDEN  | int    | unidades | Índice de la pizza dentro de la orden (1...CANTIDAD_PIZZAS).
+- TIPO_PIZZA       | string | —        | Receta (p. ej., PEPPERONI, TODAS_LAS_CARNES, ...).
+- DIA              | string | —        | Día de la semana de producción.
+
+Toma / registro de la orden
+- HORA_INICIO_ORDEN | time | hora del día | Inicio de toma/registro de la orden.
+- HORA_FIN_ORDEN    | time | hora del día | Fin de toma/registro de la orden.
+
+Aplicación de ingredientes
+Salsa
+- HORA_INICIO_SALSA | time  | —          | Inicio de aplicación de salsa.
+- HORA_FIN_SALSA    | time  | —          | Fin de aplicación de salsa.
+- CANTIDAD_SALSA    | float | ml         | Mililitros de salsa aplicados.
+
+Queso
+- HORA_INICIO_QUESO | time | —           | Inicio de aplicación de queso.
+- HORA_FIN_QUESO    | time | —           | Fin de aplicación de queso.
+- CANTIDAD_QUESO    | int  | unidades    | Porciones estandarizadas.
+
+Pepperoni
+- HORA_INICIO_PEPPERONI | time | —       | Inicio de aplicación de pepperoni.
+- HORA_FIN_PEPPERONI    | time | —       | Fin de aplicación de pepperoni.
+- CANTIDAD_PEPPERONI    | int  | unidades| Rodajas aplicadas.
+
+Mix de carnes
+- HORA_INICIO_MIX | time | —             | Inicio de aplicación de mix de carnes.
+- HORA_FIN_MIX    | time | —             | Fin de aplicación de mix de carnes.
+- CANTIDAD_MIX    | int  | unidades      | Porciones aplicadas.
+
+Horno y embalaje
+- HORA_INICIO_COCION   | time | — | Inicio de cocción.
+- HORA_FIN_COCION      | time | — | Fin de cocción.
+- HORA_INICIO_EMBALAJE | time | — | Inicio de embalaje.
+- HORA_FIN_EMBALAJE    | time | — | Fin de embalaje.
+
+Reglas de calidad
+- Para una misma pizza: INICIO <= FIN por cada etapa.
+- Secuencia temporal razonable: (FIN_ORDEN) <= INICIO_SALSA <= ... <= FIN_EMBALAJE.
+- CANTIDADES no negativas; tipos válidos de TIPO_PIZZA según carta.
+
+Métricas derivables
+- Tiempo de atención telefónica: FIN_ORDEN - INICIO_ORDEN.
+- Tiempos por ingrediente (FIN - INICIO) y consumo promedio/variabilidad por receta.
+- Duración de cocción y de embalaje por pizza.
+
+Ejemplos de análisis
+- Ajuste de distribuciones por etapa y por receta.
+
+
+====================================================
+3) REPOSICIONES
+====================================================
+Propósito
+- Medir la duración de las reposiciones de insumos y su impacto potencial en la capacidad operativa.
+
+Grano del registro
+- Una fila = una reposición (por tipo de insumo).
+
+Esquema (nombre | tipo | unidad | descripción)
+- ID_REPOSICION        | int    | —        | Identificador único del evento de reposición.
+- TIPO_REPOSICION      | string | —        | Uno de {SALSA, QUESO, PEPPERONI, MIX}.
+- DIA                  | string | —        | Día de la semana.
+- HORA_INICIO_REPOSICION | time | —        | Inicio de la reposición.
+- HORA_FIN_REPOSICION    | time | —        | Fin de la reposición.
+
+Reglas de calidad
+- INICIO <= FIN por fila.
+- TIPO_REPOSICION en catálogo permitido.
+- Fechas/horas consistentes con horario operativo.
+
+Métricas derivables
+- Duración de reposición por insumo y distribución asociada.
+
+Ejemplos de análisis
+- Estimación de tiempo improductivo por interrupciones.
+
+
+====================================================
+4) DESPACHOS
+====================================================
+Propósito
+- Medir tiempos de ruta de motoristas (ida, regreso y total) y su variación por horario/tipo de día.
+
+Grano del registro
+- Una fila = un despacho (asociado a una orden).
+
+Esquema (nombre | tipo | unidad | descripción)
+- ID_DESPACHO           | int    | —           | Identificador del viaje.
+- DIA_SEMANA            | string | —           | Día (LUNES...DOMINGO).
+- TIEMPO_SALIDA         | time   | hora del día| Hora en que el motorista sale del local.
+- TIEMPO_ENTREGA_CLIENTE| time   | —           | Hora de entrega al cliente.
+- TIEMPO_VUELTA_LOCAL   | time   | —           | Hora de regreso al local.
+- ID_ORDEN              | int    | —           | Referencia a la orden (para unir con producción).
+
+Reglas de calidad
+- SALIDA <= ENTREGA <= VUELTA por fila.
+- ID_ORDEN válido si se usa para cruce con PREPARACION.
+
+Métricas derivables
+- Tiempo de ida: ENTREGA - SALIDA.
+- Tiempo de regreso: VUELTA - ENTREGA.
+- Tiempo total de ruta: VUELTA - SALIDA.
+
+Ejemplos de análisis
+- Distribuciones por tramo y total, segmentadas por franja horaria.
+
+
+====================================================
+5) GUÍA RÁPIDA DE USO ANALÍTICO
+====================================================
+- Segmentaciones útiles: semana vs. fin de semana; horas punta (18:00–22:00); tipo de cliente; tipo de receta.
+- Validaciones mínimas antes de modelar: unicidad de IDs, tiempos no negativos, secuencias cronológicas, dominio de campos categóricos.
+- Resultados típicos a obtener rápido:
+  - Curvas de llegada por hora; histogramas de tiempos de etapa; consumos promedio por receta; tiempos de ruta por franja.
+
+FIN DEL DOCUMENTO
