@@ -24,6 +24,13 @@ MAX_EXTRA_MINUTOS: float | None = None
 PASO_EXTENDIDO = 30
 MAX_ESPERA_LINEA: float | None = None
 
+# Prioridades en recursos de empleados: valores numéricos más bajos tienen mayor prioridad.
+# Mantenemos prioridad por tipo de cliente como base (0=premium, 1=normal) y
+# aplicamos un ajuste por tarea para preferir embalaje sobre preparación sin
+# romper la preferencia de clientes premium.
+AJUSTE_PRIORIDAD_PREPARACION = 0.0
+AJUSTE_PRIORIDAD_EMBALAJE = -0.1
+
 
 class TipoCliente(Enum):
     NORMAL = "NORMAL"
@@ -450,21 +457,7 @@ class SimuladorPizzeria:
 
     def _sample_llamada(self) -> float:
         assert self.rng is not None
-        
-        # Parámetros deseados de la Log-Normal (media=4, std=1)
-        media_deseada = 4.0
-        std_deseada = 1.0
-
-        # Convertir a parámetros de la Normal subyacente (mu, sigma)
-        var_deseada = std_deseada**2
-        media_deseada_sq = media_deseada**2
-        
-        sigma_normal_sq = np.log(1 + (var_deseada / media_deseada_sq))
-        sigma_normal = np.sqrt(sigma_normal_sq)
-        mu_normal = np.log(media_deseada) - 0.5 * sigma_normal_sq
-
-        # Generar el valor usando los parámetros mu y sigma correctos
-        return float(self.rng.lognormal(mean=mu_normal, sigma=sigma_normal))
+        return float(self.rng.gamma(shape=4.0, scale=0.5))
 
     def _sample_aplicar_salsa(self) -> float:
         assert self.rng is not None
@@ -492,14 +485,7 @@ class SimuladorPizzeria:
 
     def _sample_despacho(self, tiempo_actual: float) -> float:
         assert self.rng is not None
-        escala = 0.9
-        tipo_dia = self._tipo_dia_por_tiempo(tiempo_actual)
-        if tipo_dia == "fin":
-            escala *= 1.35
-        hora = int((tiempo_actual % MINUTOS_POR_DIA) // MINUTOS_POR_HORA)
-        if 19 <= hora < 23:
-            escala *= 1.2
-        return float(self.rng.gamma(shape=7.5, scale=escala))
+        return float(self.rng.gamma(shape=7.5, scale=0.9))
 
     def _sample_salsa_usada(self) -> float:
         assert self.rng is not None
@@ -585,7 +571,6 @@ class SimuladorPizzeria:
             and self.rng is not None
             and self.estadisticas is not None
             and self.lineas is not None
-            and self.empleados is not None
         )
 
         tipo_cliente = (
@@ -594,52 +579,46 @@ class SimuladorPizzeria:
             else TipoCliente.NORMAL
         )
         prioridad_pedido = 0 if tipo_cliente is TipoCliente.PREMIUM else 1
-        prioridad_llamada = prioridad_pedido - 1
 
         self.estadisticas.llamadas_totales += 1
 
         llamada_completada = False
-        with self.empleados.request(priority=prioridad_llamada) as empleado_req:
-            yield empleado_req
-            self._empleado_cambio(+1, self.env.now)
-            linea_req = None
-            linea_obtenida = False
-            try:
-                if MAX_ESPERA_LINEA is None:
-                    if self.lineas.count >= self.lineas.capacity:
-                        self.estadisticas.llamadas_perdidas += 1
-                        self.estadisticas.llamadas_perdidas_por_tipo[tipo_cliente] += 1
-                        self.estadisticas.costo_llamadas_perdidas += OPORTUNIDAD_LLAMADA_PERDIDA
-                        self._log_evento("Cliente recibe tono de ocupado.", self.env.now)
-                        return
-                    linea_req = self.lineas.request()
-                    yield linea_req
-                    linea_obtenida = True
-                else:
-                    linea_req = self.lineas.request()
-                    resultado = yield linea_req | self.env.timeout(MAX_ESPERA_LINEA)
-                    if linea_req not in resultado:
-                        linea_req.cancel()
-                        self.estadisticas.llamadas_perdidas += 1
-                        self.estadisticas.llamadas_perdidas_por_tipo[tipo_cliente] += 1
-                        self.estadisticas.costo_llamadas_perdidas += OPORTUNIDAD_LLAMADA_PERDIDA
-                        self._log_evento("Cliente abandona la espera de línea", self.env.now)
-                        return
-                    linea_obtenida = True
+        linea_req = None
+        linea_obtenida = False
+        try:
+            if MAX_ESPERA_LINEA is None:
+                if self.lineas.count >= self.lineas.capacity:
+                    self.estadisticas.llamadas_perdidas += 1
+                    self.estadisticas.llamadas_perdidas_por_tipo[tipo_cliente] += 1
+                    self.estadisticas.costo_llamadas_perdidas += OPORTUNIDAD_LLAMADA_PERDIDA
+                    self._log_evento("Cliente recibe tono de ocupado.", self.env.now)
+                    return
+                linea_req = self.lineas.request()
+                yield linea_req
+                linea_obtenida = True
+            else:
+                linea_req = self.lineas.request()
+                resultado = yield linea_req | self.env.timeout(MAX_ESPERA_LINEA)
+                if linea_req not in resultado:
+                    linea_req.cancel()
+                    self.estadisticas.llamadas_perdidas += 1
+                    self.estadisticas.llamadas_perdidas_por_tipo[tipo_cliente] += 1
+                    self.estadisticas.costo_llamadas_perdidas += OPORTUNIDAD_LLAMADA_PERDIDA
+                    self._log_evento("Cliente abandona la espera de línea", self.env.now)
+                    return
+                linea_obtenida = True
 
-                self._log_evento(
-                    f"Pedido (ID:{self.contador_pedidos + 1}) tomado.",
-                    self.env.now,
-                )
+            self._log_evento(
+                f"Pedido (ID:{self.contador_pedidos + 1}) tomado.",
+                self.env.now,
+            )
 
-                duracion_llamada = self._sample_llamada()
-                yield self.env.timeout(duracion_llamada)
-                llamada_completada = True
-            finally:
-                if linea_obtenida and linea_req is not None:
-                    self.lineas.release(linea_req)
-                self._empleado_cambio(-1, self.env.now)
-                self._registrar_fin_empleado(self.env.now)
+            duracion_llamada = self._sample_llamada()
+            yield self.env.timeout(duracion_llamada)
+            llamada_completada = True
+        finally:
+            if linea_obtenida and linea_req is not None:
+                self.lineas.release(linea_req)
 
         if not llamada_completada:
             return
@@ -715,7 +694,9 @@ class SimuladorPizzeria:
             and self.estadisticas is not None
         )
 
-        with self.empleados.request(priority=prioridad) as req_emp:
+        # Adquirir primero empleado y luego estación (evita interbloqueos en SimPy).
+        priority_empleado = prioridad + AJUSTE_PRIORIDAD_PREPARACION
+        with self.empleados.request(priority=priority_empleado) as req_emp:
             yield req_emp
             self._empleado_cambio(+1, self.env.now)
             try:
@@ -748,7 +729,8 @@ class SimuladorPizzeria:
                 self.env.now,
             )
 
-        with self.empleados.request(priority=prioridad) as req_emp_emb:
+        priority_empleado = prioridad + AJUSTE_PRIORIDAD_EMBALAJE
+        with self.empleados.request(priority=priority_empleado) as req_emp_emb:
             yield req_emp_emb
             self._empleado_cambio(+1, self.env.now)
             try:
@@ -869,7 +851,9 @@ class SimuladorPizzeria:
 
         tardio = duracion > SLA_MIN
         precio_total = sum(PRECIOS_POR_PIZZA[p.tipo] for p in pedido.pizzas)
-        self.estadisticas.ingresos += precio_total
+        # Si el pedido llega tarde, no se cobra al cliente (ingreso $0)
+        if not tardio:
+            self.estadisticas.ingresos += precio_total
 
         registro = RegistroPedido(
             tipo_cliente=pedido.tipo_cliente,
@@ -928,26 +912,45 @@ class SimuladorPizzeria:
         iteraciones = 0
         while True:
             iteraciones += 1
-            if self.debug and iteraciones % 100 == 0:
-                tiempo_actual = self.env.now if self.env is not None else float("nan")
-                stock = self.stock_actual.get(ingrediente, float("nan"))
-                self._debug(
-                    "Control periódico {ingrediente} iter {iteracion}: "
-                    "stock={stock:.2f}, t={tiempo:.2f}".format(
-                        ingrediente=ingrediente.value,
-                        iteracion=iteraciones,
-                        stock=stock,
-                        tiempo=tiempo_actual,
-                    )
-                )
-            if self.env.now >= self.duracion_maxima:
-                return
-            yield self.env.timeout(intervalo)
+            # Esperar 'intervalo' minutos de operación (ventanas donde hay empleados trabajando)
+            restante = intervalo
+            while restante > 0:
+                if self.env.now >= self.duracion_maxima:
+                    return
+                dia = int(self.env.now // MINUTOS_POR_DIA)
+                inicio = self._inicio_turno_absoluto(dia)
+                fin = self._fin_turno_absoluto(dia)
+                # Si estamos antes del inicio de jornada, saltar al inicio (no cuenta como operación)
+                if self.env.now < inicio:
+                    yield self.env.timeout(min(inicio - self.env.now, self.duracion_maxima - self.env.now))
+                    continue
+                # Si estamos después del fin de jornada, saltar al inicio del día siguiente
+                if self.env.now >= fin:
+                    prox_inicio = self._inicio_turno_absoluto(dia + 1)
+                    yield self.env.timeout(min(prox_inicio - self.env.now, self.duracion_maxima - self.env.now))
+                    continue
+                # Estamos dentro de jornada: consumir el menor entre lo que falta y lo que queda de jornada
+                disponible = min(restante, fin - self.env.now, self.duracion_maxima - self.env.now)
+                if disponible <= 0:
+                    return
+                yield self.env.timeout(disponible)
+                restante -= disponible
+
             if self.env.now >= self.duracion_maxima:
                 return
             if self.stock_actual[ingrediente] <= UMBRAL_STOCK[ingrediente]:
+                if self.reponiendo[ingrediente]:
+                    continue
+                if (
+                    self.empleados is not None
+                    and self.empleados.count >= self.empleados.capacity
+                ):
+                    continue
                 yield from self._reponer_ingrediente(
-                    ingrediente, prioridad=2, en_preparacion=False
+                    ingrediente,
+                    prioridad=2,
+                    en_preparacion=False,
+                    permitir_espera=False,
                 )
 
     def _reponer_ingrediente(
@@ -955,6 +958,7 @@ class SimuladorPizzeria:
         ingrediente: Ingrediente,
         prioridad: int,
         en_preparacion: bool,
+        permitir_espera: bool = True,
     ):
         assert self.env is not None and self.empleados is not None
 
@@ -985,7 +989,13 @@ class SimuladorPizzeria:
         req = None
         while True:
             req = self.empleados.request(priority=prioridad)
-            yield req
+            if permitir_espera:
+                yield req
+            else:
+                resultado = yield req | self.env.timeout(0)
+                if req not in resultado:
+                    req.cancel()
+                    return
             self._empleado_cambio(+1, self.env.now)
             if self.reponiendo[ingrediente]:
                 # Otro proceso comenzó la reposición mientras esperábamos.
